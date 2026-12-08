@@ -1,0 +1,122 @@
+[workspace]
+resolver = "2"
+members = ["crates/glyde-core", "crates/glyde-app", "crates/glyde-devtools"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/AndreaZanellini/glyde"
+authors = ["Glyde contributors"]
+
+# ---------------------------------------------------------------------------
+# Dependency versions are centralized here; member crates use `workspace = true`.
+#
+# !! FIRST TASK FOR CLAUDE CODE !!
+# These versions were pinned when the repository was scaffolded and may be
+# stale. Before the first build, run `cargo add <crate>` for each entry below
+# to resolve the current release, then `cargo update`, then record the resolved
+# versions in the PR description. Do NOT silently downgrade a crate to make an
+# old API compile: fix the call site instead.
+#
+# Adding a dependency not listed here requires a one-line justification in the
+# PR description (CLAUDE.md §Architecture constraints).
+# ---------------------------------------------------------------------------
+[workspace.dependencies]
+# --- Ingestion -------------------------------------------------------------
+# Streaming CSV reader: single pass over a memory-mapped file, no DataFrame.
+csv = "1.3"
+csv-core = "0.1"
+# Parquet via arrow-rs. Row-group column statistics give us min/max for free,
+# which feeds the index pyramid directly (docs/ARCHITECTURE.md §The index).
+parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd"] }
+arrow = { version = "60", default-features = false }
+memmap2 = "0.9"
+encoding_rs = "0.8"
+chardetng = "0.1"
+# Safe, audited casting between the Level-0 spill cache's memory-mapped bytes
+# and typed &[f64]/&[i128] slices (docs/ARCHITECTURE.md §The index) — already a transitive dependency via the wgpu/eframe tree, so this
+# adds no new supply-chain surface, only a direct `glyde-core` use of code
+# already vetted for the workspace.
+bytemuck = "1.25"
+
+# --- Time ------------------------------------------------------------------
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+chrono-tz = "0.10"
+
+# --- DSP -------------------------------------------------------------------
+# FFT only. Welch, windowing, normalization and detrending are OURS, on top,
+# and are locked by golden tests (docs/QUALITY.md §2).
+rustfft = "6.2"
+rayon = "1.10"
+
+# --- Runtime ---------------------------------------------------------------
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+thiserror = "2.0"
+anyhow = "1.0"
+sysinfo = "0.33"
+directories = "5.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# Windows only (glyde-app): reconnects the window app to the terminal that
+# started it, so the console log lines still show there. Already in the
+# Windows build through nu-ansi-term (the console log's colors), with these
+# same features, so no new code ships.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+# --- GUI (glyde-app only — NEVER glyde-core) -------------------------------
+# `x11` and `wayland` enable winit's Linux platform backends. Without at least
+# one, winit has no supported platform on Linux and fails its own compile_error!. Both are enabled so a single Linux binary runs under either display
+# server; they are no-ops on macOS/Windows.
+eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+egui = "0.31"
+rfd = "0.15"
+# Time-domain view (docs/history/ROADMAP-M0-M9.md M2, SPEC §4.1): pan/zoom/box-zoom and
+# fit-to-data over a plot come free from egui_plot, the companion plotting
+# widget maintained alongside egui itself — writing our own pan/zoom/hit-test
+# math on top of raw egui shapes would duplicate what it already does
+# correctly. Decimation (min/max pyramid) stays entirely ours (SPEC §3.1);
+# egui_plot is used only as a renderer for whatever points we hand it.
+egui_plot = "0.31"
+# Embeds the Windows icon in glyde.exe at build time (build
+# dependency of glyde-app only; nothing of it ships in the binary).
+embed-resource = "3"
+
+# --- Dev / test ------------------------------------------------------------
+criterion = { version = "0.5", features = ["html_reports"] }
+proptest = "1.6"
+insta = { version = "1.42", features = ["json"] }
+approx = "0.5"
+tempfile = "3"
+clap = { version = "4.5", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# Unwind, so that a panic inside the Parquet decoders on a
+# corrupted file can be caught and reported as an error
+# (`glyde_core::panic_guard`). Every other panic still aborts the process:
+# glyde-app installs a hook that aborts outside guarded sections, and refuses
+# to compile with `panic = "abort"`, under which nothing could be caught.
+panic = "unwind"
+strip = true
+
+# Benchmarks must measure release-grade code (docs/QUALITY.md §3), so this
+# inherits `release` unchanged: same fat LTO, same codegen as the shipped
+# binary. No debuginfo: it does not change the generated code, but under fat
+# LTO it made every bench binary's link ~7x slower (an incremental glyde-core
+# bench build went from ~100 s to ~770 s locally, and to 37 min on the CI
+# macOS runner once Parquet/arrow joined the link). To profile a bench
+# locally, opt in with `CARGO_PROFILE_BENCH_DEBUG=true cargo bench ...`.
+[profile.bench]
+inherits = "release"
+strip = false
+
+# Tests over multi-GB fixtures are unusably slow in a debug build; optimize
+# dependencies while keeping our own crates debuggable.
+[profile.dev.package."*"]
+opt-level = 3
